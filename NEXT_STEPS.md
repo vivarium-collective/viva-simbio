@@ -130,11 +130,14 @@ workspace declares this repository's user builds, that attestation is what lets 
 version that only you run, without waiting for an administrator.
 
 - **The package must be public.** compose-api pulls images without signing in; a dispatched run fails its last step
-  while the package is private. Make it public once, on the package's page (Package settings, Change visibility).
+  while the package is private. A package first pushed from a public repository's workflow takes the repository's
+  visibility; otherwise make it public once, on the package's page (Package settings, Change visibility).
 - **Every import a process module makes must be in `dependencies`.** The image installs only those (not the `dev`,
   `dashboard` or `cli` extras); `check-compose-image.sh` warns about a module the image cannot import.
-- **The image installs exactly `uv.lock`.** After a change to `pyproject.toml` (installing a module from the Catalog is
-  one), run `uv lock` and commit `uv.lock`; until then the build stops at its `uv sync`, as this workspace's CI does.
+- **With a committed `uv.lock`, the image installs exactly it.** After a change to `pyproject.toml` (installing a
+  module from the Catalog is one), run `uv lock` and commit `uv.lock`; until then the build stops at its `uv sync`, as
+  this workspace's CI does. Without a `uv.lock`, the build resolves `pyproject.toml` when it runs, so two builds of
+  one commit can install different versions.
 - **`vivarium-workbench` stays out of `dependencies`.** The image holds the package, not the dashboard (the
   `dashboard` extra has it); `check-compose-image.sh` stops a build whose image has it.
 - **compose-api builds its core without `build_core()`.** Its runner uses process-bigraph's discovery of the installed
