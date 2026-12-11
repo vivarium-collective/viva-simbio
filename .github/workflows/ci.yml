@@ -1,0 +1,60 @@
+name: ci
+
+# Simulator-package CI for viva-simbio.
+#
+# viva-simbio is a process-bigraph *simulator wrapper* (SimbioProcess), not a
+# study workspace, so it does not carry viva-template's workspace-ci gates
+# (read-only-workbench link, publish render-check, workspace.yaml lint). This
+# is a plain test runner: set up the env and run pytest.
+#
+# Trigger scope: pushes run CI only on the default branch; all other-branch
+# validation happens via the PR. The concurrency group cancels a superseded
+# run when you push again.
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: pip install uv
+      - name: Set up venv and install
+        run: |
+          uv venv .venv
+          source .venv/bin/activate
+          uv pip install -e ".[dev]"
+      - name: Check uv.lock is committed and current
+        run: |
+          if [ -f uv.lock ]; then
+            uv lock --check
+          else
+            echo "::warning title=No committed uv.lock::No uv.lock, so dependency versions are not reproducible. Run 'uv lock' and commit."
+          fi
+      - name: Lint workspace.yaml (if present)
+        run: |
+          source .venv/bin/activate
+          # viva-simbio keeps a workspace.yaml because its compose-api image
+          # (docker/check-compose-image.sh) reads it; keep it schema-valid.
+          if [ -f scripts/lint-workspace.py ]; then
+            python scripts/lint-workspace.py
+          else
+            echo "No scripts/lint-workspace.py — skipping workspace lint."
+          fi
+      - name: Run tests
+        if: hashFiles('tests/**/*.py') != ''
+        run: |
+          source .venv/bin/activate
+          pytest tests/ -v --color=yes
