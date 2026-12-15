@@ -254,6 +254,49 @@ class SimbioProcess(Process):
 # ---------------------------------------------------------------------------
 
 
+# Shared config + loader logic for the model-source wrappers. BaseSimbioStep is a
+# Step and SimbioUTCProcess is a Process, so they can't share a base class — these
+# module-level helpers carry the common model_source/tolerance contract instead of
+# each class re-implementing it.
+_SOURCE_CONFIG_SCHEMA = {
+    "model_source": {"_type": "string", "_default": ""},
+    "model_format": {"_type": "string", "_default": "auto"},
+    # Integration tolerances for the LSODA solver. simbio/poincare default to
+    # rtol=1e-3, atol=1e-6 — ~1000x looser than COPASI/Tellurium CVODE, which makes
+    # stiff models diverge badly. Default to CVODE-comparable tolerances here;
+    # tighten further (e.g. rtol=1e-8) for very stiff CRNs.
+    "rtol": {"_type": "float", "_default": 1.0e-6},
+    "atol": {"_type": "float", "_default": 1.0e-9},
+}
+
+
+def _make_solver(config):
+    """Build the LSODA solver from the configured rtol/atol."""
+    from poincare.solvers import LSODA
+
+    return LSODA(rtol=float(config["rtol"]), atol=float(config["atol"]))
+
+
+def _load_source_simulator(config, owner):
+    """Load ``model_source`` into a simbio model + Simulator.
+
+    Returns ``(model, species_ids, param_ids, simulator)``. Raises ValueError
+    naming ``owner`` when ``model_source`` is empty. Shared by BaseSimbioStep and
+    SimbioUTCProcess so the load path can't drift between them.
+    """
+    from simbio import Simulator
+
+    from .antimony_loader import load_model_source
+
+    source = config["model_source"]
+    if not source:
+        raise ValueError(f"{owner} requires a non-empty 'model_source'.")
+    model, species_ids, param_ids = load_model_source(
+        source, model_format=config["model_format"]
+    )
+    return model, species_ids, param_ids, Simulator(model)
+
+
 class BaseSimbioStep(Step):
     """Abstract base for simbio model-source Steps.
 
@@ -263,16 +306,7 @@ class BaseSimbioStep(Step):
     state).
     """
 
-    config_schema = {
-        "model_source": {"_type": "string", "_default": ""},
-        "model_format": {"_type": "string", "_default": "auto"},
-        # Integration tolerances for the LSODA solver. simbio/poincare default
-        # to rtol=1e-3, atol=1e-6 — ~1000x looser than COPASI/Tellurium CVODE,
-        # which makes stiff models diverge badly. Default to CVODE-comparable
-        # tolerances here; tighten further (e.g. rtol=1e-8) for very stiff CRNs.
-        "rtol": {"_type": "float", "_default": 1.0e-6},
-        "atol": {"_type": "float", "_default": 1.0e-9},
-    }
+    config_schema = dict(_SOURCE_CONFIG_SCHEMA)
 
     def __init__(self, config=None, core=None):
         super().__init__(config=config, core=core)
@@ -282,28 +316,14 @@ class BaseSimbioStep(Step):
         self._param_ids: list[str] = []
 
     def _solver(self):
-        """Build the LSODA solver from the configured rtol/atol."""
-        from poincare.solvers import LSODA
-
-        return LSODA(rtol=float(self.config["rtol"]),
-                     atol=float(self.config["atol"]))
+        return _make_solver(self.config)
 
     def _simbio_initialize(self):
         if self._simulator is not None:
             return
-        from simbio import Simulator
-
-        from .antimony_loader import load_model_source
-
-        source = self.config["model_source"]
-        if not source:
-            raise ValueError(
-                f"{type(self).__name__} requires a non-empty 'model_source'."
-            )
-        self._model, self._species_ids, self._param_ids = load_model_source(
-            source, model_format=self.config["model_format"]
+        self._model, self._species_ids, self._param_ids, self._simulator = (
+            _load_source_simulator(self.config, type(self).__name__)
         )
-        self._simulator = Simulator(self._model)
 
     def _initial_concentrations(self) -> dict[str, float]:
         return {
@@ -447,13 +467,7 @@ class SimbioUTCProcess(Process):
     report absolute state via ``overwrite``.
     """
 
-    config_schema = {
-        "model_source": {"_type": "string", "_default": ""},
-        "model_format": {"_type": "string", "_default": "auto"},
-        # See BaseSimbioStep — CVODE-comparable defaults, override for stiff CRNs.
-        "rtol": {"_type": "float", "_default": 1.0e-6},
-        "atol": {"_type": "float", "_default": 1.0e-9},
-    }
+    config_schema = dict(_SOURCE_CONFIG_SCHEMA)
 
     def __init__(self, config=None, core=None):
         super().__init__(config=config, core=core)
@@ -465,25 +479,14 @@ class SimbioUTCProcess(Process):
         self._time = 0.0
 
     def _solver(self):
-        from poincare.solvers import LSODA
-
-        return LSODA(rtol=float(self.config["rtol"]),
-                     atol=float(self.config["atol"]))
+        return _make_solver(self.config)
 
     def _build(self):
         if self._simulator is not None:
             return
-        from simbio import Simulator
-
-        from .antimony_loader import load_model_source
-
-        source = self.config["model_source"]
-        if not source:
-            raise ValueError("SimbioUTCProcess requires a non-empty 'model_source'.")
-        self._model, self._species_ids, self._param_ids = load_model_source(
-            source, model_format=self.config["model_format"]
+        self._model, self._species_ids, self._param_ids, self._simulator = (
+            _load_source_simulator(self.config, type(self).__name__)
         )
-        self._simulator = Simulator(self._model)
         self._state = {
             sid: float(getattr(self._model, sid).initial or 0.0)
             for sid in self._species_ids
